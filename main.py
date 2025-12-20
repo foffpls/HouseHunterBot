@@ -1,11 +1,15 @@
 import asyncio
 import logging
+import re
+from datetime import datetime
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters.command import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 
 import config, functions, dictionary
+
+logger = logging.getLogger(__name__)
 
 BOT_TOKEN = config.telegram_token
 
@@ -21,14 +25,34 @@ class AvgPriceStates(StatesGroup):
     date_to = State()
 
 
+def validate_date_format(date_str: str) -> bool:
+    """Валідує формат дати YYYY-MM"""
+    pattern = r'^\d{4}-\d{2}$'
+    if not re.match(pattern, date_str):
+        return False
+    try:
+        datetime.strptime(date_str, '%Y-%m')
+        return True
+    except ValueError:
+        return False
+
+
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    await message.answer("Привіт! Бот працює!")
+    await message.answer("Привіт! Бот працює!\n\n"
+                        "Доступні команди:\n"
+                        "/search_latest_ad - знайти останнє оголошення\n"
+                        "/print_avg_price - розрахувати середню ціну")
 
 
 @dp.message(Command("search_latest_ad"))
 async def cmd_search_latest_ad(message: types.Message):
-    await functions.send_latest_ad(message)
+    try:
+        await message.answer("🔍 Шукаю останнє оголошення...")
+        await functions.send_latest_ad(message)
+    except Exception as e:
+        logger.error(f"Помилка при пошуку оголошення: {e}", exc_info=True)
+        await message.answer("❌ Виникла помилка при пошуку оголошення. Спробуйте пізніше.")
 
 
 @dp.message(Command("print_avg_price"))
@@ -65,18 +89,35 @@ async def process_city(message: types.Message, state: FSMContext):
 
 @dp.message(AvgPriceStates.date_from)
 async def process_date_from(message: types.Message, state: FSMContext):
-    date_from = message.text
+    date_from = message.text.strip()
+    
+    if not validate_date_format(date_from):
+        await message.answer("❌ Невірний формат дати!\n"
+                           "Введіть дату у форматі YYYY-MM (наприклад: 2025-05)")
+        return
+    
     await state.update_data(date_from=date_from)
-
     await message.answer("Введіть крайню дату оголошень!\nНаприклад: 2025-11")
     await state.set_state(AvgPriceStates.date_to)
 
 
 @dp.message(AvgPriceStates.date_to)
 async def process_date_to(message: types.Message, state: FSMContext):
-    date_to = message.text
+    date_to = message.text.strip()
+    
+    if not validate_date_format(date_to):
+        await message.answer("❌ Невірний формат дати!\n"
+                           "Введіть дату у форматі YYYY-MM (наприклад: 2025-11)")
+        return
+    
+    # Перевірка що date_to після date_from
+    data = await state.get_data()
+    date_from = data.get("date_from")
+    if date_from and date_to < date_from:
+        await message.answer("❌ Кінцева дата повинна бути пізніше початкової!")
+        return
+    
     await state.update_data(date_to=date_to)
-
     await message.answer("Введіть кількість кімнат (наприклад: 1, 2, 3):")
     await state.set_state(AvgPriceStates.entering_rooms)
 
@@ -84,9 +125,17 @@ async def process_date_to(message: types.Message, state: FSMContext):
 @dp.message(AvgPriceStates.entering_rooms)
 async def process_rooms(message: types.Message, state: FSMContext):
     try:
-        rooms = int(message.text)
+        rooms = int(message.text.strip())
     except ValueError:
-        await message.answer("Будь ласка, введіть число.")
+        await message.answer("❌ Будь ласка, введіть ціле число.")
+        return
+    
+    if rooms <= 0:
+        await message.answer("❌ Кількість кімнат повинна бути більше 0!")
+        return
+    
+    if rooms > 5:
+        await message.answer("❌ Кількість кімнат не може бути більше 5!")
         return
 
     data = await state.get_data()
@@ -95,13 +144,26 @@ async def process_rooms(message: types.Message, state: FSMContext):
     date_from = data.get("date_from")
     date_to = data.get("date_to")
 
-    await functions.send_avg_price(message, state_id, state_name, rooms, date_from, date_to)
-    await state.clear()
+    try:
+        await message.answer("📊 Розраховую середню ціну...")
+        await functions.send_avg_price(message, state_id, state_name, rooms, date_from, date_to)
+    except Exception as e:
+        logger.error(f"Помилка при розрахунку середньої ціни: {e}", exc_info=True)
+        await message.answer("❌ Виникла помилка при розрахунку середньої ціни. Спробуйте пізніше.")
+    finally:
+        await state.clear()
 
 
 @dp.message()
 async def echo_handler(message: types.Message):
-    await message.answer(f"Так, бачу що ти написав: {message.text}")
+    # Ігноруємо повідомлення якщо вони не є командами та не в стані FSM
+    # Це запобігає конфліктам з іншими обробниками
+    if message.text and message.text.startswith('/'):
+        await message.answer("❓ Невідома команда. Використовуйте /start для списку команд.")
+    else:
+        # Якщо користувач не в стані FSM, просто ігноруємо повідомлення
+        # або можемо показати підказку
+        pass
 
 
 async def main():

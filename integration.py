@@ -3,7 +3,10 @@
 
 import config
 import aiohttp
+import logging
 from typing import Dict
+
+logger = logging.getLogger(__name__)
 
 RIA_API_KEY = config.ria_token
 RIA_SEARCH_URL = config.api_ria_url
@@ -31,13 +34,22 @@ class RIAClient:
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.session.close()
 
-    async def get_latest_ad(self) -> Dict:
+    async def get_latest_ad(self, city_id: int = None) -> Dict:
+        """
+        Отримує останнє оголошення про квартиру
+        
+        Args:
+            city_id: ID міста (за замовчуванням використовується з config)
+        """
+        if city_id is None:
+            city_id = config.default_city_id
+            
         params = {
             "api_key": self.api_key,
             "category": 1,
             "realty_type": 2,
             "operation": 1,
-            "city_id": 1,
+            "city_id": city_id,
             "limit": 1,
             "sort": "created_at",
         }
@@ -61,7 +73,7 @@ class RIAClient:
                 return await resp.json()
 
         except aiohttp.ClientError as e:
-            print(f"RIA API error: {e}")
+            logger.error(f"RIA API error in get_latest_ad: {e}", exc_info=True)
             return {}
 
     async def get_average_price(self, state_id: int, rooms_count: int, date_from: str, date_to: str):
@@ -82,9 +94,9 @@ class RIAClient:
                 data = await resp.json()
                 return data
         except aiohttp.ClientResponseError as e:
-            print(f"HTTP помилка: {e.status} - {e.message}")
+            logger.error(f"HTTP помилка в get_average_price: {e.status} - {e.message}")
         except aiohttp.ClientError as e:
-            print(f"Помилка під час запиту: {e}")
+            logger.error(f"Помилка під час запиту get_average_price: {e}", exc_info=True)
         except Exception as e:
-            print(f"Невідома помилка: {e}")
+            logger.error(f"Невідома помилка в get_average_price: {e}", exc_info=True)
         return None
